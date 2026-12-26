@@ -1,0 +1,21 @@
+spring:
+  application.name: relayq
+  datasource:
+    url: ${RELAYQ_DB_URL:jdbc:postgresql://localhost:5432/relayq}
+    username: ${RELAYQ_DB_USER:relayq}
+    password: ${RELAYQ_DB_PASSWORD:}
+    hikari.maximum-pool-size: 10
+server:
+  port: ${RELAYQ_PORT:8080}
+  shutdown: graceful
+# Health and metrics live on their own port so it can stay private.
+management:
+  server.port: ${RELAYQ_MANAGEMENT_PORT:9091}
+  endpoints.web.exposure.include: health
+relayq:
+  api:
+    enabled: ${RELAYQ_API_ENABLED:true}
+    key: ${RELAYQ_API_KEY:}
+  webhook:
+    # Only these hosts may be called. Prevents the queue being used to reach internal services (SSRF).
+    allowed-hosts: ${RELAYQ_WEBHOOK_ALLOWED_HOSTS:localhost}

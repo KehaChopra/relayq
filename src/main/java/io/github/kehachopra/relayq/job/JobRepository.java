@@ -1,0 +1,60 @@
+package io.github.kehachopra.relayq.job;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/** All job state changes happen here, each as a single SQL statement, so each one is atomic. */
+@Repository
+public class JobRepository {
+    private final JdbcTemplate jdbc;
+
+    public JobRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** Inserts the job, or returns empty if the idempotency key is already taken. */
+    public Optional<Job> insertIfAbsent(String key, String hash, String targetUrl, String payload,
+                                        int maxAttempts, int delaySeconds) {
+        return jdbc.query("""
+                INSERT INTO jobs (idempotency_key, request_hash, target_url, payload, max_attempts, run_at)
+                VALUES (?, ?, ?, ?::jsonb, ?, now() + ? * interval '1 second')
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING *
+                """, JobRepository::map, key, hash, targetUrl, payload, maxAttempts, delaySeconds)
+                .stream().findFirst();
+    }
+
+    public Optional<Job> findByKey(String key) {
+        return jdbc.query("SELECT * FROM jobs WHERE idempotency_key = ?", JobRepository::map, key)
+                .stream().findFirst();
+    }
+
+    public Optional<Job> findById(UUID id) {
+        return jdbc.query("SELECT * FROM jobs WHERE id = ?", JobRepository::map, id).stream().findFirst();
+    }
+
+    public List<Job> findByStatus(JobStatus status, int limit) {
+        return jdbc.query("SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                JobRepository::map, status.name(), limit);
+    }
+
+    private static Job map(ResultSet rs, int row) throws SQLException {
+        return new Job(rs.getObject("id", UUID.class), rs.getString("idempotency_key"),
+                rs.getString("request_hash"), rs.getString("target_url"), rs.getString("payload"),
+                JobStatus.valueOf(rs.getString("status")), rs.getInt("attempts"), rs.getInt("max_attempts"),
+                instant(rs, "run_at"), rs.getString("locked_by"), rs.getString("last_error"),
+                instant(rs, "created_at"), instant(rs, "finished_at"));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+}

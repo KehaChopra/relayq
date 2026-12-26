@@ -1,0 +1,66 @@
+# All published ports are bound to 127.0.0.1, so nothing is reachable from outside the machine.
+x-relayq: &relayq
+  build: .
+  image: relayq
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+
+x-env: &env
+  RELAYQ_DB_URL: jdbc:postgresql://postgres:5432/relayq
+  RELAYQ_DB_PASSWORD: ${RELAYQ_DB_PASSWORD:?copy .env.example to .env and fill it in}
+  RELAYQ_WEBHOOK_ALLOWED_HOSTS: receiver
+  RELAYQ_WEBHOOK_SECRET: ${RELAYQ_WEBHOOK_SECRET:?}
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: relayq
+      POSTGRES_PASSWORD: ${RELAYQ_DB_PASSWORD:?}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U relayq]
+      interval: 2s
+      retries: 30
+
+  api:
+    <<: *relayq
+    environment:
+      <<: *env
+      RELAYQ_WORKER_ENABLED: "false"
+      RELAYQ_API_KEY: ${RELAYQ_API_KEY:?}
+    ports: ["127.0.0.1:8080:8080"]
+
+  worker:
+    <<: *relayq
+    environment:
+      <<: *env
+      RELAYQ_API_ENABLED: "false"
+    stop_grace_period: 30s
+    deploy: {replicas: 3}
+
+  # Plays the part of a customer's server: 50 ms per request, 10% of requests fail.
+  receiver:
+    build: .
+    image: relayq
+    command: [receiver, "9000", "50", "10"]
+    ports: ["127.0.0.1:9000:9000"]
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes: [./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    ports: ["127.0.0.1:9090:9090"]
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?}
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3000:3000"]
+
+volumes:
+  pgdata:

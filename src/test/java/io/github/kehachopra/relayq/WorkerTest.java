@@ -8,6 +8,7 @@ import io.github.kehachopra.relayq.job.JobRepository;
 import io.github.kehachopra.relayq.job.JobStatus;
 import io.github.kehachopra.relayq.receiver.TestReceiver;
 import io.github.kehachopra.relayq.worker.WebhookSender;
+import java.net.URI;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.UUID;
@@ -90,6 +91,18 @@ class WorkerTest extends IntegrationTest {
             Job done = awaitStatus(jobs.findById(id).orElseThrow(), JobStatus.SUCCEEDED);
             assertThat(done.attempts()).isEqualTo(2);
         }
+    }
+
+    @Test
+    void publishesMetrics() throws Exception {
+        try (var receiver = new TestReceiver(0, 0, attempt -> 200)) {
+            awaitStatus(submitTo(receiver.url(), 5), JobStatus.SUCCEEDED);
+        }
+        URI uri = URI.create("http://localhost:" + env.getProperty("local.management.port") + "/actuator/prometheus");
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(send(HttpRequest.newBuilder(uri)).body())
+                        .contains("relayq_delivery_seconds_count{outcome=\"succeeded\"}",
+                                "relayq_queue_depth{status=\"dead\"}", "relayq_queue_lag_seconds"));
     }
 
     @Test

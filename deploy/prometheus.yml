@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: relayq
+    metrics_path: /actuator/prometheus
+    dns_sd_configs: # Finds every worker replica
+      - names: [api, worker]
+        type: A
+        port: 9091
+        refresh_interval: 5s

@@ -23,6 +23,22 @@ public class JobRepository {
         this.jdbc = jdbc;
     }
 
+    /** Counts of unfinished and dead jobs, and how long the oldest ready job has waited. */
+    public record QueueStats(long queued, long running, long dead, double lagSeconds) {
+    }
+
+    /** Each part reads a partial index, so finished jobs do not slow it down. */
+    public QueueStats stats() {
+        return jdbc.queryForObject("""
+                SELECT (SELECT count(*) FROM jobs WHERE status = 'QUEUED') AS queued,
+                       (SELECT count(*) FROM jobs WHERE status = 'RUNNING') AS running,
+                       (SELECT count(*) FROM jobs WHERE status = 'DEAD') AS dead,
+                       (SELECT coalesce(greatest(extract(epoch FROM now() - min(run_at)), 0), 0)
+                        FROM jobs WHERE status = 'QUEUED') AS lag
+                """, (rs, row) -> new QueueStats(rs.getLong("queued"), rs.getLong("running"),
+                rs.getLong("dead"), rs.getDouble("lag")));
+    }
+
     /** Inserts the job, or returns empty if the idempotency key is already taken. */
     public Optional<Job> insertIfAbsent(String key, String hash, String targetUrl, String payload,
                                         int maxAttempts, int delaySeconds) {

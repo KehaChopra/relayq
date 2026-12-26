@@ -23,6 +23,7 @@ flowchart LR
 - **Retries:** exponential backoff with full jitter, then a dead state with manual retry
 - **Safe resubmission:** repeating a request with the same idempotency key creates only one job
 - **Secure delivery:** HMAC-signed requests, sent only to allowlisted hosts
+- **Cleanup:** old succeeded jobs are deleted in small batches; dead jobs are kept for inspection
 - **Monitoring:** Prometheus metrics and a Grafana dashboard
 
 Delivery is **at least once**, not exactly once. [DESIGN.md](docs/DESIGN.md) explains why, along with the
@@ -39,8 +40,9 @@ Measured on one 8-core Apple M1 laptop that also ran the database and a test rec
 | [Scaling](docs/results/scaling.md): 1 to 8 workers | 276 to 1,638 jobs/sec |
 | [Live load](docs/results/load.md): 500 jobs/sec, 4 workers | 198 ms p95 from submission to delivery |
 | [Partial index](docs/results/index.md): 1 million finished jobs | p95 claim time 169.7 ms to 5.4 ms |
+| [Cleanup](docs/results/cleanup.md): 500,000 old jobs deleted in batches, not all at once | Longest transaction 1568 ms to 24 ms |
 
-Run them yourself with `./scripts/experiments.sh scaling`, `crash`, `index` or `load`.
+Run them yourself with `./scripts/experiments.sh scaling`, `crash`, `index`, `load` or `cleanup`.
 
 ## Run it
 

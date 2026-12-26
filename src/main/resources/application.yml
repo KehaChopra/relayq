@@ -26,6 +26,11 @@ relayq:
   retry:
     base-delay: ${RELAYQ_RETRY_BASE_DELAY:1s}
     max-delay: ${RELAYQ_RETRY_MAX_DELAY:5m}
+  retention:
+    # Succeeded jobs are deleted after this long. Their idempotency keys can then be used again.
+    keep: ${RELAYQ_RETENTION_KEEP:7d}
+    batch-size: ${RELAYQ_RETENTION_BATCH_SIZE:1000}
+    interval: ${RELAYQ_RETENTION_INTERVAL:5m}
   worker:
     enabled: ${RELAYQ_WORKER_ENABLED:true}
     id: ${RELAYQ_WORKER_ID:}

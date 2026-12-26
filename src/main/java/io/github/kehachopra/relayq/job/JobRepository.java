@@ -125,6 +125,20 @@ public class JobRepository {
                 """, limit);
     }
 
+    /** Deletes up to {@code limit} succeeded jobs that finished longer ago than {@code keep}. */
+    public int deleteSucceeded(Duration keep, int limit) {
+        return jdbc.update("""
+                WITH old AS (
+                    SELECT id FROM jobs
+                    WHERE status = 'SUCCEEDED' AND finished_at < now() - ? * interval '1 millisecond'
+                    ORDER BY finished_at
+                    LIMIT ?
+                    FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM jobs USING old WHERE jobs.id = old.id
+                """, keep.toMillis(), limit);
+    }
+
     // The three methods below return false, and change nothing, if the job was claimed again since.
 
     public boolean markSucceeded(Job job) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one experiment and writes docs/results/<name>.md. Usage: scripts/experiments.sh scaling|crash|index|load
+# Runs one experiment and writes docs/results/<name>.md. Usage: scripts/experiments.sh scaling|crash|index|load|cleanup
 # "load" needs k6 on the PATH, or its location in K6. Run one at a time: they compete for the CPU.
 set -euo pipefail
 cd "$(dirname "$0")/.."

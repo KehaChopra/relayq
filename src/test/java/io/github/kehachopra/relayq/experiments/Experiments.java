@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import org.flywaydb.core.Flyway;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -53,6 +54,7 @@ public final class Experiments implements AutoCloseable {
                 case "crash" -> run.crash();
                 case "index" -> run.index();
                 case "load" -> run.load();
+                case "cleanup" -> run.cleanup();
                 default -> throw new IllegalArgumentException("unknown experiment " + name);
             };
         }
@@ -185,6 +187,59 @@ public final class Experiments implements AutoCloseable {
                 | With `jobs_ready_idx` | %.2f ms | %.2f ms |
                 | Without it | %.2f ms | %.2f ms |
                 """.formatted(with[100], with[190], without[100], without[190]);
+    }
+
+    /** Deletes 500,000 old jobs in one statement, then in batches, while jobs are being claimed. */
+    private String cleanup() throws Exception {
+        return """
+                # Cleaning up old jobs
+
+                Deleting 500,000 finished jobs while another connection keeps claiming 10 jobs at a time.
+
+                | | Total time | Longest transaction | Claim p50 | Claim p95 | Slowest claim |
+                |---|---|---|---|---|---|
+                %s%s""".formatted(cleanupRow("All at once", 500_000), cleanupRow("Batches of 1,000", 1_000));
+    }
+
+    private String cleanupRow(String label, int batchSize) throws Exception {
+        JobRepository jobs = new JobRepository(jdbc);
+        jdbc.execute("TRUNCATE jobs");
+        jdbc.update("""
+                INSERT INTO jobs (idempotency_key, request_hash, target_url, payload, max_attempts, status, attempts,
+                                  finished_at)
+                SELECT 'old-' || n, 'h', 'http://localhost/hook', '{}', 5, 'SUCCEEDED', 1, now() - interval '8 days'
+                FROM generate_series(1, 500000) n""");
+        enqueue("http://localhost/hook", 200_000);
+        jdbc.execute("VACUUM ANALYZE jobs");
+        jdbc.execute("CHECKPOINT"); // So both runs start with no pending disk writes.
+
+        AtomicLong longest = new AtomicLong();
+        AtomicLong total = new AtomicLong();
+        Thread cleaner = Thread.ofPlatform().start(() -> {
+            long start = System.nanoTime();
+            int deleted;
+            do {
+                long batch = System.nanoTime();
+                deleted = jobs.deleteSucceeded(Duration.ofDays(7), batchSize);
+                longest.accumulateAndGet(System.nanoTime() - batch, Math::max);
+            } while (deleted > 0);
+            total.set(System.nanoTime() - start);
+        });
+        List<Double> claims = new ArrayList<>();
+        while (cleaner.isAlive()) {
+            long start = System.nanoTime();
+            if (jobs.claim("bench", 10, Duration.ofMinutes(5)).size() != 10) {
+                throw new IllegalStateException("queue ran out");
+            }
+            claims.add((System.nanoTime() - start) / 1e6);
+        }
+        if (count("status = 'SUCCEEDED'") != 0) {
+            throw new IllegalStateException("cleanup did not finish");
+        }
+        claims.sort(null);
+        return "| %s | %.1f s | %.0f ms | %.1f ms | %.1f ms | %.0f ms |%n".formatted(label, total.get() / 1e9,
+                longest.get() / 1e6, claims.get(claims.size() / 2), claims.get(claims.size() * 95 / 100),
+                claims.getLast());
     }
 
     private double[] timeClaims(JobRepository jobs) {

@@ -35,7 +35,7 @@ deliver a webhook and crash before recording it, and nobody can tell that apart 
 delivered it. The job runs again, so receivers should ignore an `X-RelayQ-Job-Id` they have already seen.
 
 **A submission with the same idempotency key creates one job.** The unique constraint decides the winner,
-so this holds even for simultaneous requests. Reusing a key with a different request returns 409.
+so this holds even for simultaneous requests. It lasts until the job is cleaned up. Reusing a key with a different request returns 409.
 
 **Only the latest claim can record a result.** See "Stale workers" below.
 
@@ -79,9 +79,20 @@ do not all return together. A crash counts as an attempt, so a job that keeps ki
 ### Partial indexes
 
 Most rows are finished jobs. The ready, lease and dead indexes each cover only rows in that state, so they
-stay small as history grows. The effect is measured in [results/index.md](results/index.md).
+stay small as history grows. The cleanup index covers succeeded jobs, so it is as large as the kept history. The effect is measured in [results/index.md](results/index.md).
 
-### Security
+### Cleanup
+
+Succeeded jobs are deleted after 7 days, 1,000 at a time, with a commit after each batch. Dead jobs are kept,
+because someone may want to inspect or retry them.
+
+One large delete finishes sooner, but it is a single long transaction. That holds back vacuum, and a failure
+near the end undoes all of it. Batches take longer in total, but an interrupted run keeps its progress. See
+[results/cleanup.md](results/cleanup.md).
+
+Deleting a job also frees its idempotency key, so **the retention period is how long duplicates are blocked**.
+It must be longer than any client keeps retrying a submission.
+
 
 - API requests need a key, compared in constant time. The API will not start without one.
 - Webhooks go only to allowlisted hosts and redirects are not followed, so a job cannot be used to reach
@@ -93,7 +104,7 @@ stay small as history grows. The effect is measured in [results/index.md](result
 
 - **PostgreSQL is a single point of failure** and, eventually, the bottleneck. Every job costs at least
   three writes: insert, claim and finish.
-- **Finished jobs are never deleted.** A real deployment needs a retention job or partitioning.
+- **Cleanup deletes rows one batch at a time.** At very high volume, dropping whole partitions is cheaper.
 - **One slow receiver can fill every slot.** There are no per-receiver limits or priorities.
 - **One API key for everyone.** There are no separate users or tenants.
 - **Polling adds delay.** An idle worker checks every 200 ms. `LISTEN/NOTIFY` would reduce this.

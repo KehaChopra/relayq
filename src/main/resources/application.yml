@@ -22,6 +22,9 @@ relayq:
     # Signs every delivery so receivers can check it came from RelayQ.
     secret: ${RELAYQ_WEBHOOK_SECRET:}
     timeout: ${RELAYQ_WEBHOOK_TIMEOUT:10s}
+  retry:
+    base-delay: ${RELAYQ_RETRY_BASE_DELAY:1s}
+    max-delay: ${RELAYQ_RETRY_MAX_DELAY:5m}
   worker:
     enabled: ${RELAYQ_WORKER_ENABLED:true}
     id: ${RELAYQ_WORKER_ID:}

@@ -26,15 +26,17 @@ public class Worker implements SmartLifecycle {
 
     private final JobRepository jobs;
     private final WebhookSender sender;
+    private final Backoff backoff;
     private final WorkerProperties config;
     private final Semaphore slots;
     private volatile boolean running;
     private Thread poller;
     private ExecutorService executor;
 
-    public Worker(JobRepository jobs, WebhookSender sender, WorkerProperties config) {
+    public Worker(JobRepository jobs, WebhookSender sender, Backoff backoff, WorkerProperties config) {
         this.jobs = jobs;
         this.sender = sender;
+        this.backoff = backoff;
         this.config = config;
         this.slots = new Semaphore(config.concurrency());
     }
@@ -77,7 +79,11 @@ public class Worker implements SmartLifecycle {
             sender.send(job);
             jobs.markSucceeded(job);
         } catch (DeliveryException e) {
-            jobs.markDead(job, e.getMessage());
+            if (e.isPermanent() || job.attempts() >= job.maxAttempts()) {
+                jobs.markDead(job, e.getMessage());
+            } else {
+                jobs.scheduleRetry(job, backoff.delay(job.attempts()), e.getMessage());
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (RuntimeException e) {

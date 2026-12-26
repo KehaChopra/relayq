@@ -84,6 +84,13 @@ public class JobController {
         return jobs.findByStatus(status, limit).stream().map(JobResponse::from).toList();
     }
 
+    @PostMapping("/{id}/retry")
+    public JobResponse retry(@PathVariable UUID id) {
+        return jobs.requeueDead(id).map(JobResponse::from).orElseThrow(() -> jobs.findById(id).isPresent()
+                ? new ResponseStatusException(HttpStatus.CONFLICT, "only DEAD jobs can be retried")
+                : new ResponseStatusException(HttpStatus.NOT_FOUND, "job not found"));
+    }
+
     private void requireAllowedTarget(String targetUrl) {
         try {
             if (webhook.allows(URI.create(targetUrl))) {

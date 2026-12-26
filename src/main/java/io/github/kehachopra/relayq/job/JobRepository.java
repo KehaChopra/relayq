@@ -2,6 +2,7 @@ package io.github.kehachopra.relayq.job;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -76,6 +77,24 @@ public class JobRepository {
                 UPDATE jobs SET status = 'DEAD', finished_at = now(), locked_by = NULL, last_error = ?
                 WHERE id = ? AND status = 'RUNNING' AND locked_by = ?
                 """, error, job.id(), job.lockedBy()) == 1;
+    }
+
+    /** Puts a failed job back in the queue, to run again after the delay. */
+    public boolean scheduleRetry(Job job, Duration delay, String error) {
+        return jdbc.update("""
+                UPDATE jobs SET status = 'QUEUED', run_at = now() + ? * interval '1 millisecond',
+                                locked_by = NULL, last_error = ?
+                WHERE id = ? AND status = 'RUNNING' AND locked_by = ?
+                """, delay.toMillis(), error, job.id(), job.lockedBy()) == 1;
+    }
+
+    /** Gives a dead job a fresh set of attempts. Returns empty if the job is not dead. */
+    public Optional<Job> requeueDead(UUID id) {
+        return jdbc.query("""
+                UPDATE jobs SET status = 'QUEUED', attempts = 0, run_at = now(), finished_at = NULL
+                WHERE id = ? AND status = 'DEAD'
+                RETURNING *
+                """, JobRepository::map, id).stream().findFirst();
     }
 
     private static Job map(ResultSet rs, int row) throws SQLException {

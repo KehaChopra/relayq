@@ -45,6 +45,39 @@ public class JobRepository {
                 JobRepository::map, status.name(), limit);
     }
 
+    /**
+     * Claims up to {@code limit} ready jobs. SKIP LOCKED makes workers step over rows another worker
+     * is claiming right now, so they neither wait for each other nor receive the same job.
+     */
+    public List<Job> claim(String workerId, int limit) {
+        return jdbc.query("""
+                WITH ready AS (
+                    SELECT id FROM jobs
+                    WHERE status = 'QUEUED' AND run_at <= now()
+                    ORDER BY run_at
+                    LIMIT ?
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE jobs SET status = 'RUNNING', locked_by = ?, attempts = attempts + 1
+                FROM ready WHERE jobs.id = ready.id
+                RETURNING jobs.*
+                """, JobRepository::map, limit, workerId);
+    }
+
+    public boolean markSucceeded(Job job) {
+        return jdbc.update("""
+                UPDATE jobs SET status = 'SUCCEEDED', finished_at = now(), locked_by = NULL, last_error = NULL
+                WHERE id = ? AND status = 'RUNNING' AND locked_by = ?
+                """, job.id(), job.lockedBy()) == 1;
+    }
+
+    public boolean markDead(Job job, String error) {
+        return jdbc.update("""
+                UPDATE jobs SET status = 'DEAD', finished_at = now(), locked_by = NULL, last_error = ?
+                WHERE id = ? AND status = 'RUNNING' AND locked_by = ?
+                """, error, job.id(), job.lockedBy()) == 1;
+    }
+
     private static Job map(ResultSet rs, int row) throws SQLException {
         return new Job(rs.getObject("id", UUID.class), rs.getString("idempotency_key"),
                 rs.getString("request_hash"), rs.getString("target_url"), rs.getString("payload"),

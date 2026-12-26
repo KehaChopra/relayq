@@ -16,7 +16,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /** Runs the real app against a real PostgreSQL server shared by all test classes. */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
+        "management.server.port=0", "RELAYQ_WORKER_ENABLED=false", "RELAYQ_WEBHOOK_SECRET=test-secret"})
 public abstract class IntegrationTest {
     protected static final String API_KEY = "test-key";
     private static final EmbeddedPostgres POSTGRES = startPostgres();

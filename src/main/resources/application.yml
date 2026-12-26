@@ -19,3 +19,11 @@ relayq:
   webhook:
     # Only these hosts may be called. Prevents the queue being used to reach internal services (SSRF).
     allowed-hosts: ${RELAYQ_WEBHOOK_ALLOWED_HOSTS:localhost}
+    # Signs every delivery so receivers can check it came from RelayQ.
+    secret: ${RELAYQ_WEBHOOK_SECRET:}
+    timeout: ${RELAYQ_WEBHOOK_TIMEOUT:10s}
+  worker:
+    enabled: ${RELAYQ_WORKER_ENABLED:true}
+    id: ${RELAYQ_WORKER_ID:}
+    concurrency: ${RELAYQ_WORKER_CONCURRENCY:16}
+    poll-interval: ${RELAYQ_WORKER_POLL_INTERVAL:200ms}

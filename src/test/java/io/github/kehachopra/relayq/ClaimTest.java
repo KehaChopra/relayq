@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.kehachopra.relayq.job.Job;
 import io.github.kehachopra.relayq.job.JobRepository;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 class ClaimTest extends IntegrationTest {
+    private static final Duration LEASE = Duration.ofSeconds(30);
     @Autowired JobRepository jobs;
 
     @Test
@@ -27,7 +29,7 @@ class ClaimTest extends IntegrationTest {
                 workers.add(pool.submit(() -> {
                     List<UUID> mine = new ArrayList<>();
                     List<Job> batch;
-                    while (!(batch = jobs.claim(name, 7)).isEmpty()) {
+                    while (!(batch = jobs.claim(name, 7, LEASE)).isEmpty()) {
                         batch.forEach(job -> mine.add(job.id()));
                     }
                     return mine;
@@ -44,6 +46,6 @@ class ClaimTest extends IntegrationTest {
     @Test
     void delayedJobsAreNotClaimedEarly() {
         jobs.insertIfAbsent("later", "h", "http://localhost/hook", "{}", 5, 60);
-        assertThat(jobs.claim("w", 10)).isEmpty();
+        assertThat(jobs.claim("w", 10, LEASE)).isEmpty();
     }
 }

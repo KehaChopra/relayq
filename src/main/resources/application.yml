@@ -29,4 +29,6 @@ relayq:
     enabled: ${RELAYQ_WORKER_ENABLED:true}
     id: ${RELAYQ_WORKER_ID:}
     concurrency: ${RELAYQ_WORKER_CONCURRENCY:16}
+    # A crashed worker's jobs are picked up by others after about this long.
+    lease: ${RELAYQ_WORKER_LEASE:30s}
     poll-interval: ${RELAYQ_WORKER_POLL_INTERVAL:200ms}

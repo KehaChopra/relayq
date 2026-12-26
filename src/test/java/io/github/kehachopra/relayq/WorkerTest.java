@@ -17,7 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 
 @TestPropertySource(properties = {"relayq.worker.enabled=true", "relayq.worker.poll-interval=20ms",
-        "relayq.retry.base-delay=10ms"})
+        "relayq.retry.base-delay=10ms", "relayq.worker.lease=600ms"})
 class WorkerTest extends IntegrationTest {
     @Autowired JobRepository jobs;
 
@@ -67,6 +67,28 @@ class WorkerTest extends IntegrationTest {
             assertThat(send(retry).statusCode()).isEqualTo(200);
             awaitStatus(dead, JobStatus.SUCCEEDED);
             assertThat(send(retry).statusCode()).as("already succeeded").isEqualTo(409);
+        }
+    }
+
+    @Test
+    void jobLongerThanItsLeaseIsRenewedAndDeliveredOnce() throws Exception {
+        try (var receiver = new TestReceiver(0, 2000, attempt -> 200)) {
+            Job done = awaitStatus(submitTo(receiver.url(), 5), JobStatus.SUCCEEDED);
+            assertThat(done.attempts()).isEqualTo(1);
+            assertThat(receiver.total()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void picksUpAJobLeftBehindByACrashedWorker() throws Exception {
+        try (var receiver = new TestReceiver(0, 0, attempt -> 200)) {
+            UUID id = jdbc.queryForObject("""
+                    INSERT INTO jobs (idempotency_key, request_hash, target_url, payload, max_attempts,
+                                      status, attempts, locked_by, lease_token, lease_until)
+                    VALUES ('left', 'h', ?, '{}', 5, 'RUNNING', 1, 'crashed', 1, now() - interval '1 second')
+                    RETURNING id""", UUID.class, receiver.url());
+            Job done = awaitStatus(jobs.findById(id).orElseThrow(), JobStatus.SUCCEEDED);
+            assertThat(done.attempts()).isEqualTo(2);
         }
     }
 

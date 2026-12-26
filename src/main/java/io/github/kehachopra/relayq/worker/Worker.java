@@ -3,9 +3,13 @@ package io.github.kehachopra.relayq.worker;
 import io.github.kehachopra.relayq.config.WorkerProperties;
 import io.github.kehachopra.relayq.job.Job;
 import io.github.kehachopra.relayq.job.JobRepository;
+import io.github.kehachopra.relayq.job.Lease;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
@@ -23,6 +27,7 @@ import org.springframework.stereotype.Component;
 public class Worker implements SmartLifecycle {
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
     private static final int SHUTDOWN_SECONDS = 20;
+    private static final int RECOVERY_BATCH = 500;
 
     private final JobRepository jobs;
     private final WebhookSender sender;
@@ -30,7 +35,9 @@ public class Worker implements SmartLifecycle {
     private final WorkerProperties config;
     private final Semaphore slots;
     private volatile boolean running;
+    private final Set<Running> inFlight = ConcurrentHashMap.newKeySet();
     private Thread poller;
+    private ScheduledExecutorService leaseKeeper;
     private ExecutorService executor;
 
     public Worker(JobRepository jobs, WebhookSender sender, Backoff backoff, WorkerProperties config) {
@@ -45,6 +52,10 @@ public class Worker implements SmartLifecycle {
     public void start() {
         running = true;
         executor = Executors.newVirtualThreadPerTaskExecutor();
+        leaseKeeper = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().name("lease-keeper").factory());
+        long interval = config.lease().toMillis() / 3;
+        leaseKeeper.scheduleWithFixedDelay(this::keepLeases, interval, interval, TimeUnit.MILLISECONDS);
         poller = Thread.ofPlatform().name("job-poller").start(this::poll);
         log.info("{} started with {} slots", config.id(), config.concurrency());
     }
@@ -56,9 +67,13 @@ public class Worker implements SmartLifecycle {
                 int free = 1 + slots.drainPermits();
                 int claimed = 0;
                 try {
-                    List<Job> batch = jobs.claim(config.id(), free);
+                    List<Job> batch = jobs.claim(config.id(), free, config.lease());
                     claimed = batch.size();
-                    batch.forEach(job -> executor.execute(() -> run(job)));
+                    for (Job job : batch) {
+                        Running task = new Running(job);
+                        inFlight.add(task); // Added before it starts, so its lease is always renewed.
+                        executor.execute(() -> run(task));
+                    }
                 } finally {
                     slots.release(free - claimed);
                 }
@@ -74,22 +89,56 @@ public class Worker implements SmartLifecycle {
         }
     }
 
-    private void run(Job job) {
+    private void run(Running task) {
+        Job job = task.job;
+        task.thread = Thread.currentThread();
         try {
             sender.send(job);
-            jobs.markSucceeded(job);
+            reportIfStale(job, jobs.markSucceeded(job));
         } catch (DeliveryException e) {
             if (e.isPermanent() || job.attempts() >= job.maxAttempts()) {
-                jobs.markDead(job, e.getMessage());
+                reportIfStale(job, jobs.markDead(job, e.getMessage()));
             } else {
-                jobs.scheduleRetry(job, backoff.delay(job.attempts()), e.getMessage());
+                reportIfStale(job,
+                        jobs.scheduleRetry(job, backoff.delay(job.attempts()), e.getMessage()));
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (RuntimeException e) {
             log.error("Could not record the result of job {}", job.id(), e);
         } finally {
+            inFlight.remove(task);
             slots.release();
+        }
+    }
+
+    private void reportIfStale(Job job, boolean recorded) {
+        if (!recorded) {
+            log.warn("Ignored a late result for job {}: its lease was taken over", job.id());
+        }
+    }
+
+    /** Renews running jobs, stops any this worker has lost, and recovers jobs from crashed workers. */
+    private void keepLeases() {
+        try {
+            List<Running> held = List.copyOf(inFlight);
+            if (!held.isEmpty()) {
+                Set<Lease> renewed = jobs.renew(held.stream().map(t -> Lease.of(t.job)).toList(), config.lease());
+                for (Running task : held) {
+                    // Jobs that finished meanwhile are not renewed either, but they have left inFlight.
+                    if (!renewed.contains(Lease.of(task.job)) && inFlight.contains(task) && task.thread != null) {
+                        log.warn("Lost the lease on job {}, stopping it", task.job.id());
+                        task.thread.interrupt();
+                    }
+                }
+            }
+            int recovered = jobs.recoverExpired(RECOVERY_BATCH);
+            if (recovered > 0) {
+                log.warn("Recovered {} jobs with expired leases", recovered);
+            }
+        } catch (RuntimeException e) {
+            // Must not escape: the scheduler would silently stop calling this method.
+            log.error("Lease maintenance failed, trying again", e);
         }
     }
 
@@ -101,7 +150,7 @@ public class Worker implements SmartLifecycle {
         }
     }
 
-    /** Stops claiming, then gives running jobs time to finish. */
+    /** Stops claiming, then gives running jobs time to finish. Anything left is recovered via its lease. */
     @Override
     public void stop() {
         running = false;
@@ -114,11 +163,23 @@ public class Worker implements SmartLifecycle {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            leaseKeeper.shutdownNow(); // Last, so jobs still finishing keep their leases.
         }
     }
 
     @Override
     public boolean isRunning() {
         return running;
+    }
+
+    /** A plain class, not a record, so each claim counts as distinct in the in-flight set. */
+    private static final class Running {
+        private final Job job;
+        private volatile Thread thread;
+
+        private Running(Job job) {
+            this.job = job;
+        }
     }
 }

@@ -5,8 +5,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -50,7 +53,7 @@ public class JobRepository {
      * Claims up to {@code limit} ready jobs. SKIP LOCKED makes workers step over rows another worker
      * is claiming right now, so they neither wait for each other nor receive the same job.
      */
-    public List<Job> claim(String workerId, int limit) {
+    public List<Job> claim(String workerId, int limit, Duration lease) {
         return jdbc.query("""
                 WITH ready AS (
                     SELECT id FROM jobs
@@ -59,24 +62,67 @@ public class JobRepository {
                     LIMIT ?
                     FOR UPDATE SKIP LOCKED
                 )
-                UPDATE jobs SET status = 'RUNNING', locked_by = ?, attempts = attempts + 1
+                UPDATE jobs SET status = 'RUNNING', locked_by = ?, attempts = attempts + 1,
+                                lease_token = lease_token + 1,
+                                lease_until = now() + ? * interval '1 millisecond'
                 FROM ready WHERE jobs.id = ready.id
                 RETURNING jobs.*
-                """, JobRepository::map, limit, workerId);
+                """, JobRepository::map, limit, workerId, lease.toMillis());
     }
+
+    /** Extends the lease on these jobs. Returns the ones this worker still holds. */
+    public Set<Lease> renew(Collection<Lease> leases, Duration lease) {
+        return new HashSet<>(jdbc.query(connection -> {
+            var statement = connection.prepareStatement("""
+                    UPDATE jobs SET lease_until = now() + ? * interval '1 millisecond'
+                    FROM unnest(?, ?) AS held (id, token)
+                    WHERE jobs.id = held.id AND jobs.lease_token = held.token AND jobs.status = 'RUNNING'
+                    RETURNING jobs.id, jobs.lease_token
+                    """);
+            statement.setLong(1, lease.toMillis());
+            statement.setArray(2, connection.createArrayOf("uuid",
+                    leases.stream().map(Lease::jobId).toArray()));
+            statement.setArray(3, connection.createArrayOf("bigint",
+                    leases.stream().map(Lease::token).toArray()));
+            return statement;
+        }, (rs, row) -> new Lease(rs.getObject("id", UUID.class), rs.getLong("lease_token"))));
+    }
+
+    /**
+     * Takes jobs back from workers that stopped renewing. A job with attempts left is queued again;
+     * otherwise it is dead, so a job that keeps crashing its worker cannot run forever.
+     */
+    public int recoverExpired(int limit) {
+        return jdbc.update("""
+                WITH expired AS (
+                    SELECT id FROM jobs
+                    WHERE status = 'RUNNING' AND lease_until < now()
+                    ORDER BY lease_until
+                    LIMIT ?
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE jobs SET status = CASE WHEN attempts < max_attempts THEN 'QUEUED' ELSE 'DEAD' END,
+                                finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+                                run_at = now(), locked_by = NULL,
+                                last_error = 'lease expired: worker ' || locked_by || ' stopped responding'
+                FROM expired WHERE jobs.id = expired.id
+                """, limit);
+    }
+
+    // The three methods below return false, and change nothing, if the job was claimed again since.
 
     public boolean markSucceeded(Job job) {
         return jdbc.update("""
                 UPDATE jobs SET status = 'SUCCEEDED', finished_at = now(), locked_by = NULL, last_error = NULL
-                WHERE id = ? AND status = 'RUNNING' AND locked_by = ?
-                """, job.id(), job.lockedBy()) == 1;
+                WHERE id = ? AND status = 'RUNNING' AND lease_token = ?
+                """, job.id(), job.leaseToken()) == 1;
     }
 
     public boolean markDead(Job job, String error) {
         return jdbc.update("""
                 UPDATE jobs SET status = 'DEAD', finished_at = now(), locked_by = NULL, last_error = ?
-                WHERE id = ? AND status = 'RUNNING' AND locked_by = ?
-                """, error, job.id(), job.lockedBy()) == 1;
+                WHERE id = ? AND status = 'RUNNING' AND lease_token = ?
+                """, error, job.id(), job.leaseToken()) == 1;
     }
 
     /** Puts a failed job back in the queue, to run again after the delay. */
@@ -84,8 +130,8 @@ public class JobRepository {
         return jdbc.update("""
                 UPDATE jobs SET status = 'QUEUED', run_at = now() + ? * interval '1 millisecond',
                                 locked_by = NULL, last_error = ?
-                WHERE id = ? AND status = 'RUNNING' AND locked_by = ?
-                """, delay.toMillis(), error, job.id(), job.lockedBy()) == 1;
+                WHERE id = ? AND status = 'RUNNING' AND lease_token = ?
+                """, delay.toMillis(), error, job.id(), job.leaseToken()) == 1;
     }
 
     /** Gives a dead job a fresh set of attempts. Returns empty if the job is not dead. */
@@ -101,7 +147,8 @@ public class JobRepository {
         return new Job(rs.getObject("id", UUID.class), rs.getString("idempotency_key"),
                 rs.getString("request_hash"), rs.getString("target_url"), rs.getString("payload"),
                 JobStatus.valueOf(rs.getString("status")), rs.getInt("attempts"), rs.getInt("max_attempts"),
-                instant(rs, "run_at"), rs.getString("locked_by"), rs.getString("last_error"),
+                instant(rs, "run_at"), rs.getString("locked_by"), rs.getLong("lease_token"),
+                rs.getString("last_error"),
                 instant(rs, "created_at"), instant(rs, "finished_at"));
     }
 
